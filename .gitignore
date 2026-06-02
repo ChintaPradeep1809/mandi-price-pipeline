@@ -1,0 +1,46 @@
+# Environment
+.env
+*.pyc
+__pycache__/
+.venv/
+venv/
+*.egg-info/
+
+# Generated data (large binary Delta/Parquet files and alert logs)
+data/silver/
+data/gold/
+data/warehouse/
+data/alerts/
+
+# Keep the empty directory markers so git tracks the folder structure
+!data/bronze/.gitkeep
+!data/silver/.gitkeep
+!data/gold/.gitkeep
+!data/alerts/.gitkeep
+
+# Keep bronze JSONs in git for demo reproducibility
+# data/bronze/   ← intentionally NOT ignored
+
+# Airflow
+logs/
+airflow-logs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Video / screenshot build artifacts
+video_shots/
+linkedin_mandi_video.mp4
+music_inspired.mp3
+music.mp3
+music.wav
+capture_only.py
+capture_tabs_selenium.py
+make_linkedin_video.py
+project.txt

@@ -1,0 +1,168 @@
+version: '3.8'
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Shared Airflow configuration
+# ─────────────────────────────────────────────────────────────────────────────
+x-airflow-common:
+  &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  # Load user secrets from .env (copy .env.example → .env to create it)
+  # start.ps1 creates it automatically; or run: copy .env.example .env
+  env_file:
+    - path: .env
+      required: false   # Don't crash if .env doesn't exist yet
+  environment:
+    &airflow-common-env
+    # ── Airflow core ──────────────────────────────────────────────────────────
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__FERNET_KEY: 'ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg='
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB:-airflow}
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: 'true'
+    AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth'
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    # ── Java / PySpark (must match Dockerfile ENV) ────────────────────────────
+    JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+    # Fix Spark binding to unresolvable container hostnames on Docker/Windows
+    SPARK_LOCAL_IP: '127.0.0.1'
+    PYSPARK_PYTHON: python3
+    PYSPARK_DRIVER_PYTHON: python3
+    IVY_HOME: /opt/spark/ivy
+    # ── Pipeline ─────────────────────────────────────────────────────────────
+    DATA_DIR: /opt/airflow/data
+    PYTHONPATH: /opt/airflow
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./scripts:/opt/airflow/scripts
+    - ./streamlit:/opt/airflow/streamlit
+    - ./data:/opt/airflow/data
+    - airflow-logs:/opt/airflow/logs
+    - airflow-plugins:/opt/airflow/plugins
+  # Fixed UID — avoids shell-expansion issues on Windows Docker Desktop
+  user: "50000:0"
+  depends_on:
+    &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Services
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+
+  # ── PostgreSQL — Airflow metadata store ───────────────────────────────────
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-airflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-airflow}
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER:-airflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  # ── One-shot init container — runs db upgrade + creates admin user ─────────
+  # Uses the Airflow standard entrypoint so _AIRFLOW_DB_UPGRADE is honoured.
+  # `restart: "no"` ensures it runs exactly once per `docker-compose up`.
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        # Abort fast if POSTGRES_PASSWORD was never set
+        if [ -z "${POSTGRES_PASSWORD}" ]; then
+          echo "ERROR: POSTGRES_PASSWORD is not set."
+          echo "Copy .env.example to .env and set a real password, then restart."
+          exit 1
+        fi
+
+        echo "=== Waiting for PostgreSQL ==="
+        until airflow db check; do sleep 3; done
+
+        echo "=== Running DB migrations ==="
+        airflow db upgrade
+
+        echo "=== Creating admin user (idempotent) ==="
+        airflow users create \
+          --username admin \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@mandi.io \
+          --password admin 2>/dev/null \
+          || echo "Admin user already exists — skipping."
+
+        echo "=== Creating data directories ==="
+        mkdir -p /opt/airflow/data/bronze \
+                 /opt/airflow/data/silver \
+                 /opt/airflow/data/gold \
+                 /opt/airflow/data/alerts
+
+        echo ""
+        echo "✅ Airflow is ready."
+        echo "   UI  → http://localhost:8080"
+        echo "   Login: admin / admin"
+    environment:
+      <<: *airflow-common-env
+    # Run as root so it can fix directory ownership, then airflow runs normally
+    user: "0:0"
+    restart: "no"
+
+  # ── Airflow Webserver ─────────────────────────────────────────────────────
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # ── Airflow Scheduler ─────────────────────────────────────────────────────
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      # Avoid $HOSTNAME expansion issues on Windows by using a simple Python check
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8974/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Note: PySpark runs in local[*] mode inside the airflow-scheduler container.
+  # A standalone Spark cluster is not required. The bitnami/spark image was
+  # removed from Docker Hub; to add a Spark UI, use apache/spark instead.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Named volumes
+# ─────────────────────────────────────────────────────────────────────────────
+volumes:
+  postgres-db-volume:
+  airflow-logs:
+  airflow-plugins:

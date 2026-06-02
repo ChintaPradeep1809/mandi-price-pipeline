@@ -1,0 +1,23 @@
+# ── Core Pipeline ─────────────────────────────────────────────────────────────
+# NOTE: apache-airflow is pre-installed in the Docker base image
+# (apache/airflow:2.9.0-python3.9). Listed here for reference only.
+# The Dockerfile installs only the packages below via pip.
+apache-airflow==2.9.0
+pyspark==3.5.0
+delta-spark==3.0.0
+
+# ── Data Processing ───────────────────────────────────────────────────────────
+pandas==2.2.0
+pyarrow==15.0.0
+
+# ── Dashboard ─────────────────────────────────────────────────────────────────
+streamlit==1.31.0
+plotly==5.18.0
+
+# ── Delta Lake (lightweight Python reader — no JVM required for Streamlit) ────
+deltalake==0.15.0
+
+# ── Integrations ─────────────────────────────────────────────────────────────
+requests==2.31.0
+slack-sdk==3.27.0
+python-dotenv==1.0.0
